@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ピーマン大きい順（生映像）</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0 auto;padding:16px;max-width:640px;background:#f6f8f4;color:#1d2a1d;line-height:1.6}
+h1{font-size:20px;margin:0}.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+label.pick{background:#2f6b2f;color:#fff;border-radius:8px;padding:14px;text-align:center;font-size:17px}button{font-size:17px;padding:14px;border-radius:8px;border:0;background:#2f6b2f;color:#fff}
+select{font-size:16px;padding:6px}canvas{width:100%;border-radius:8px;display:none}
+table{width:100%;border-collapse:collapse;text-align:right;background:#fff}td,th{border-bottom:1px solid #ddd;padding:6px}
+</style></head><body>
+<h1>ピーマン大きい順（生映像）</h1>
+<p>白い紙の上に離して並べ、紙だけが映るように真上から向けてください。</p>
+<div class="two"><button id="go">カメラを始める</button><button id="stop" disabled>画面を止める</button></div>
+<p>順番の基準：<select id="by"><option value="area">見た目の面積</option><option value="len">長さ</option></select></p>
+<p id="msg" aria-live="polite"></p>
+<canvas id="cv"></canvas><video id="v" muted playsinline autoplay style="display:none"></video>
+<script>
+const $=id=>document.getElementById(id),v=$('v'),cv=$('cv'),g=cv.getContext('2d',{willReadFrequently:true});
+let frozen=false,last=0,prev=[],running=false;
+function findAll(px,W,H){
+  const R=[],G=[],B=[];
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(x<4||y<4||x>=W-4||y>=H-4){const i=(y*W+x)*4;R.push(px[i]);G.push(px[i+1]);B.push(px[i+2])}
+  const med=a=>a.sort((p,q)=>p-q)[a.length>>1],br=med(R),bg=med(G),bb=med(B);
+  const sat=(r,g,b)=>{const m=Math.max(r,g,b);return m?(m-Math.min(r,g,b))/m:0},bs=sat(br,bg,bb);
+  const m=new Uint8Array(W*H);
+  for(let i=0;i<W*H;i++){const r=px[i*4],g=px[i*4+1],b=px[i*4+2];
+    if(Math.hypot(r-br,g-bg,b-bb)>50&&(sat(r,g,b)>bs+.18||Math.max(r,g,b)<70))m[i]=1}
+  const seen=new Uint8Array(W*H),blobs=[];let cut=0;
+  for(let s=0;s<W*H;s++){if(!m[s]||seen[s])continue;const q=[s];seen[s]=1;let edge=false;
+    for(let k=0;k<q.length;k++){const p=q[k],x=p%W,y=(p/W)|0;if(x<2||y<2||x>=W-2||y>=H-2)edge=true;
+      for(const n of [x>0?p-1:-1,x<W-1?p+1:-1,p-W,p+W])if(n>=0&&n<W*H&&m[n]&&!seen[n]){seen[n]=1;q.push(n)}}
+    if(q.length<W*H*.002)continue;if(edge){cut++;continue}blobs.push(q)}
+  // 小さなゴミやヘタのかけらは除く
+  const max=Math.max(0,...blobs.map(b=>b.length));
+  const list=blobs.filter(b=>b.length>max*.15).map(b=>{
+    let mx=0,my=0;for(const p of b){mx+=p%W;my+=(p/W)|0}mx/=b.length;my/=b.length;
+    let xx=0,yy=0,xy=0;for(const p of b){const x=p%W-mx,y=((p/W)|0)-my;xx+=x*x;yy+=y*y;xy+=x*y}
+    const t=.5*Math.atan2(2*xy,xx-yy),c=Math.cos(t),s=Math.sin(t);let a0=1e9,a1=-1e9,b0=1e9,b1=-1e9;
+    for(const p of b){const x=p%W-mx,y=((p/W)|0)-my,u=x*c+y*s,v=y*c-x*s;a0=Math.min(a0,u);a1=Math.max(a1,u);b0=Math.min(b0,v);b1=Math.max(b1,v)}
+    return{x:mx,y:my,area:b.length,len:Math.max(a1-a0,b1-b0)+1,pixels:b}});
+  return{list,cut}
+}
+// 前の画面の同じ位置のものと平均して、番号のちらつきを抑える
+function smooth(list){
+  const used=new Set();
+  for(const p of list){let best=null,d=40;
+    for(const q of prev){const e=Math.hypot(p.x-q.x,p.y-q.y);if(e<d&&!used.has(q)){d=e;best=q}}
+    if(best){used.add(best);for(const k of ['area','len'])if(Math.abs(p[k]-best[k])<best[k]*.2)p[k]=best[k]*.7+p[k]*.3}}
+  prev=list;return list;
+}
+function tick(t){
+  requestAnimationFrame(tick);
+  if(frozen||!v.videoWidth||t-last<150)return;last=t;
+  const s=480/Math.max(v.videoWidth,v.videoHeight),W=Math.round(v.videoWidth*s),H=Math.round(v.videoHeight*s);
+  if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H;prev=[]}
+  g.drawImage(v,0,0,W,H);
+  const r=findAll(g.getImageData(0,0,W,H).data,W,H),k=$('by').value,l=smooth(r.list).sort((a,b)=>b[k]-a[k]);
+  g.textAlign='center';g.textBaseline='middle';g.font='bold 20px system-ui';
+  l.forEach((p,i)=>{g.beginPath();g.arc(p.x,p.y,16,0,7);g.fillStyle='#fff';g.fill();g.lineWidth=3;g.strokeStyle='#d84300';g.stroke();g.fillStyle='#111';g.fillText(i+1,p.x,p.y+1)});
+  $('msg').textContent=l.length?l.length+'個':'ピーマンを映してください';
+}
+$('go').onclick=async()=>{
+  if(!navigator.mediaDevices){$('msg').textContent='このページではカメラを使えません。https:// で始まるアドレスから開いてください。';return}
+  try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});await v.play();
+    cv.style.display='block';$('go').disabled=true;$('stop').disabled=false;if(!running){running=true;requestAnimationFrame(tick)}}
+  catch(e){$('msg').textContent='カメラを使えませんでした（'+e.name+'）。ブラウザのカメラの許可を確認してください。'}
+};
+$('stop').onclick=e=>{frozen=!frozen;e.target.textContent=frozen?'動かす':'画面を止める'};
+</script></body></html>
